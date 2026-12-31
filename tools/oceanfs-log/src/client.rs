@@ -157,6 +157,10 @@ pub fn call(config: &Config, args: &[&[u8]]) -> Result<String, String> {
         if !is_trusted(&stream) {
             return Err("the daemon socket belongs to another user".into());
         }
+        if args[0] != b"import" {
+            // The daemon itself gives up earlier where it can. A commit may take longer.
+            stream.set_read_timeout(Some(Duration::from_secs(70))).map_err(|e| e.to_string())?;
+        }
         let mut reply = Vec::new();
         stream.write_all(&request).map_err(|e| format!("cannot reach the daemon: {e}"))?;
         // Nearly every reply arrives as a whole.
@@ -166,6 +170,9 @@ pub fn call(config: &Config, args: &[&[u8]]) -> Result<String, String> {
                 Ok(0) => return Err("the daemon ended unexpectedly".into()),
                 Ok(n) => reply.extend_from_slice(&part[..n]),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Err("OceanSeek is not reachable; the change is still pending".into())
+                }
                 Err(e) => return Err(format!("the daemon ended unexpectedly: {e}")),
             }
         }

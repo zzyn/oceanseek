@@ -93,12 +93,14 @@ background, at most every 30 seconds.
 
 ## Limits
 
+- A writer waits when it is 64 MiB ahead of the database, for example during an outage.
 - One daemon per database. If a second one writes, for example on another host or as another
   user, one of them stops with an error. The log is never corrupted.
 - Changes through a writable shared memory mapping are part of a fork only after `msync` or
   `munmap`, since the kernel does not report them earlier.
 - Extended attributes and access times are not stored. File locks work within one mount.
-- Metadata of all workspaces is kept in memory. Content is cached up to `OCEANFS_CACHE_MB` (512).
+- Metadata of all workspaces is kept in memory. Content is cached up to an eighth
+  of the memory, or `OCEANFS_CACHE_MB`.
 - A pack is deleted when nothing in it is used. Partly used packs are not rewritten.
 - Without root, imported files belong to the importing user and only that user can enter the
   mount. Permission bits are stored but do not restrict that user, so a project imported from a
@@ -117,4 +119,5 @@ python3 tests/benchmark.py 2000              # the three ranking metrics, on an 
 
 `cargo test` sends FUSE requests to the file system without a kernel. It compares random histories
 with a model across forks, restarts, checkpoints and garbage collection, and injects lost
-connections before and after a commit.
+connections before and after a commit. `functional.py` also stops the database while files are
+written if `OUTAGE_COMMAND` holds a command that does so.
