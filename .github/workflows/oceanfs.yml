@@ -66,6 +66,31 @@ jobs:
         run: OCEANFS_TEST_DATABASE=1 timeout 1200 cargo test --locked --test workspaces -- --test-threads 2
       - if: always()
         run: sudo tail -40 /tmp/daemon.log; free -m
+  outage:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [restart, kill]
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - uses: actions/download-artifact@v4
+        with: {name: bin, path: bin}
+      - run: chmod +x bin/*; bash drill/start-db.sh
+      - name: Database outage
+        env: {OCEANFS_BIN: bin/ours, OCEANFS_LOG: /tmp/daemon.log, KIND: "${{ matrix.kind }}"}
+        run: |
+          compose="docker compose --project-directory $RUNNER_TEMP/db -f $RUNNER_TEMP/db/compose.yaml"
+          case $KIND in
+          restart) export OUTAGE_COMMAND="$compose restart observer";;
+          kill) export OUTAGE_COMMAND="$compose kill -s KILL observer; sleep 5; $compose start observer";;
+          esac
+          sudo -E timeout 900 python3 tools/oceanfs-log/tests/functional.py database_outage
+      - if: always()
+        run: sort /tmp/daemon.log | cut -c1-150 | uniq -c | sort -rn | head -20
   benchmark:
     needs: build
     runs-on: ubuntu-24.04
