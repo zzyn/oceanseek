@@ -1,0 +1,89 @@
+name: oceanfs
+on:
+  push: {branches: ["drill/15*"]}
+permissions: {contents: read}
+concurrency: {group: "${{ github.ref }}", cancel-in-progress: true}
+env:
+  OBSERVER_DATAFILE_SIZE: 14G
+  OBSERVER_SQL_BIND_ADDRESS: 127.0.0.1
+  OBSHELL_BIND_ADDRESS: 127.0.0.1
+  AUTO_REGISTER_MONITORING: "false"
+  OCEANFS_HOST: 127.0.0.1
+  OCEANFS_PORT: "32881"
+  OCEANFS_USER: root@fs
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - name: Check and build this implementation
+        working-directory: tools/oceanfs-log
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+          mkdir -p ../../bin && cp target/release/oceanfs ../../bin/ours
+      - name: Build the other entries, unmodified
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq libfuse3-dev pkg-config >/dev/null
+          build() {
+            git init -q "src/$1"; cd "src/$1"
+            git remote add origin https://github.com/oceanbase/oceanseek
+            git config remote.origin.promisor true; git config remote.origin.partialclonefilter blob:none
+            git fetch -q --depth 1 --filter=blob:none origin "$2"
+            git sparse-checkout set oceanfs; git checkout -q FETCH_HEAD; git rev-parse HEAD
+            cd oceanfs; cargo build --release 2>&1 | tail -1
+            cp target/release/oceanfs "../../../bin/$1"; cd ../../..
+          }
+          build e18 5cbdf0201a8afbe2f0d92fa70568116ab39173b8
+          build e19 f14505d36b161b0e5efaffa0512e8847cb5efad2
+          build e16 92e7d49348d2a7956da1c4942a659aaa1ce9e4e4
+          ls -l bin
+      - uses: actions/upload-artifact@v4
+        with: {name: bin, path: bin, retention-days: 5}
+  functional:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: {fail-fast: false, matrix: {user: [root, ordinary]}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - uses: actions/download-artifact@v4
+        with: {name: bin, path: bin}
+      - run: chmod +x bin/*; bash drill/start-db.sh
+      - name: Functional tests
+        env: {OCEANFS_BIN: bin/ours, OCEANFS_LOG: /tmp/daemon.log, WHO: "${{ matrix.user }}"}
+        run: |
+          [ "$WHO" = root ] && sudo="sudo -E" || sudo=
+          $sudo timeout 1500 python3 tools/oceanfs-log/tests/functional.py
+      - name: Workspace tests on OceanSeek
+        if: ${{ !cancelled() && matrix.user == 'ordinary' }}
+        working-directory: tools/oceanfs-log
+        run: OCEANFS_TEST_DATABASE=1 timeout 1200 cargo test --locked --test workspaces -- --test-threads 2
+      - if: always()
+        run: sudo tail -40 /tmp/daemon.log; free -m
+  benchmark:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        user: [root, ordinary]
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - uses: actions/download-artifact@v4
+        with: {name: bin, path: bin}
+      - run: chmod +x bin/*; bash drill/start-db.sh
+      - name: Benchmark
+        env: {WHO: "${{ matrix.user }}", M: "${{ matrix.machine }}"}
+        run: |
+          [ "$WHO" = root ] && sudo="sudo -E" || sudo=
+          case $M in 1) o="ours e18 e19";; 2) o="e18 e19 ours";; 3) o="e19 ours e18";; esac
+          $sudo timeout 3000 bash drill/bench.sh 6 2000 $o
