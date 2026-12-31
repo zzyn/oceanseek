@@ -178,7 +178,7 @@ impl Packer {
         let raw = packed.len() >= len;
         let stored = if raw { data } else { &packed };
         let full = match &self.current {
-            Some((_, buf)) if buf.len() + stored.len() > env_num("OFS_PACK_KB", 1024) * 1024 => self.current.take(),
+            Some((_, buf)) if buf.len() + stored.len() > PACK => self.current.take(),
             _ => None,
         };
         let (id, buf) = self.current.get_or_insert_with(|| (self.ids.next(), Vec::new()));

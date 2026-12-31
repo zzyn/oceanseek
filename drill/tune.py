@@ -1,34 +1,30 @@
-import os, random, statistics, subprocess, sys, time
-sys.path.insert(0, "tools/oceanfs-log/tests")
-from functional import BIN
-base = {"OFS_PACK_KB": "1024", "OFS_UP": "6", "OFS_OPT": ""}
-IN = "LOB_INROW_THRESHOLD=786432"
-configs = {
-    "base": {}, "up3": {"OFS_UP": "3"}, "up12": {"OFS_UP": "12"},
-    "pack256": {"OFS_PACK_KB": "256"}, "pack512": {"OFS_PACK_KB": "512"}, "pack1900": {"OFS_PACK_KB": "1900"},
-    "inrow512": {"OFS_PACK_KB": "512", "OFS_OPT": IN}, "inrow700": {"OFS_PACK_KB": "700", "OFS_OPT": IN},
-    "inrow512up12": {"OFS_PACK_KB": "512", "OFS_OPT": IN, "OFS_UP": "12"},
-    "inrow128": {"OFS_PACK_KB": "128", "OFS_OPT": IN},
-    "intable": {"OFS_OPT": "LOB_INROW_THRESHOLD=4096 LOB_INTABLE_THRESHOLD=2097152"},
+"""Alternate variants of fork, mount and first read on one machine and one database."""
+import os, random, statistics, subprocess, sys, tempfile, time
+V = {
+    "previous": ("/tmp/previous", {}), "inline": ("/tmp/now", {}),
+    "spin-client": ("/tmp/now", {"OFS_SPIN_C": "1"}), "spin-daemon": ("/tmp/now", {"OFS_SPIN_D": "1"}),
+    "spin-both": ("/tmp/now", {"OFS_SPIN_C": "1", "OFS_SPIN_D": "1"}), "e18": ("bin/e18", {}),
 }
-got, forks = {k: [] for k in configs}, {k: [] for k in configs}
-for r in range(10):
-    order = list(configs); random.shuffle(order)
-    for k in order:
-        env = {**os.environ, **base, **configs[k], "OCEANFS_DATABASE": f"t{r}_{k}"}
-        s = time.perf_counter(); p = subprocess.run([BIN, "import", sys.argv[1], "main"], env=env, capture_output=True, text=True)
-        if p.returncode: print(k, p.stderr[:300]); continue
-        got[k].append((time.perf_counter() - s) * 1000)
-        for i in range(5):
-            s = time.perf_counter(); subprocess.run([BIN, "fork", "main", f"b{i}"], env=env, check=True); forks[k].append((time.perf_counter() - s) * 1000)
-        subprocess.run([BIN, "stop"], env=env)
-        time.sleep(1)
-for k in configs:
-    v = sorted(got[k]); f = sorted(forks[k])
-    if v: print(f"TUNE {k:14} import median {statistics.median(v):7.1f} min {v[0]:7.1f} max {v[-1]:7.1f}   fork median {statistics.median(f):5.2f} min {f[0]:5.2f}")
-# Static against dynamic, alternating.
-t = {"/tmp/dynamic": [], BIN: []}
+V = {k: v for k, v in V.items() if os.path.exists(v[0])}
+base = tempfile.mkdtemp(); os.mkdir(f"{base}/in")
 for i in range(300):
-    for b in t:
-        s = time.perf_counter(); subprocess.run([b, "help"], stdout=subprocess.DEVNULL); t[b].append((time.perf_counter() - s) * 1000)
-for b, v in t.items(): print("TUNE", os.path.basename(b), "help median", round(statistics.median(v), 3), "min", round(min(v), 3))
+    open(f"{base}/in/f{i}", "wb").write(os.urandom(20000))
+env = {k: {**os.environ, **e, "OCEANFS_DATABASE": "v_" + k.replace("-", "_"), "OCEANFS_STATE_DIR": f"/tmp/state-{k}"} for k, (b, e) in V.items()}
+def go(k, *a): subprocess.run([V[k][0], *a], env=env[k], check=True, stdout=subprocess.DEVNULL)
+for k in V:
+    # A shared socket name would mix variants, so each has its own database.
+    go(k, "import", f"{base}/in", "main"); go(k, "mount", "main", f"{base}/{k}")
+    open(f"{base}/{k}/f7", "rb").read()
+got = {k: [] for k in V}
+for r in range(int(sys.argv[1])):
+    order = list(V); random.shuffle(order)
+    for k in order:
+        p = f"{base}/{k}-{r}"; t = [time.perf_counter()]
+        go(k, "fork", "main", f"b{r}"); t.append(time.perf_counter())
+        go(k, "mount", f"b{r}", p); t.append(time.perf_counter())
+        with open(f"{p}/f7", "rb") as f: f.read()
+        t.append(time.perf_counter()); got[k].append([(b - a) * 1000 for a, b in zip(t, t[1:])])
+        time.sleep(0.12); go(k, "unmount", p); time.sleep(0.05)
+for k, v in got.items():
+    s = sorted(map(sum, v))
+    print(f"TUNE {k:12} total median {statistics.median(s):6.2f} p25 {s[len(s)//4]:6.2f} p75 {s[len(s)*3//4]:6.2f}   fork/mount/read", *(round(statistics.median(c), 2) for c in zip(*v)))

@@ -7,10 +7,23 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy: {fail-fast: false, matrix: {user: [ordinary, ordinary2, ordinary3]}}
+    strategy: {fail-fast: false, matrix: {user: [root, root2, ordinary, ordinary2, ordinary3]}}
     steps:
       - uses: actions/checkout@v4
-        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
-      - run: (cd tools/oceanfs-log && cargo build --release --locked 2>&1 | tail -1 && cp target/release/oceanfs /tmp/dynamic && ./build.sh 2>&1 | tail -3 && file target/release/oceanfs); bash drill/start-db.sh; sudo apt-get install -y -qq strace >/dev/null; sudo sysctl -w kernel.yama.ptrace_scope=0
-      - name: Probe
-        run: cd tools/oceanfs-log && cargo run --release --example commit
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill", fetch-depth: 0, filter: "blob:none"}
+      - name: Build
+        run: |
+          (cd tools/oceanfs-log && ./build.sh 2>&1 | tail -1 && cp target/release/oceanfs /tmp/now)
+          git checkout -q 1f85f2dad61d615485711592bd6130d9d01747ea -- tools/oceanfs-log
+          (cd tools/oceanfs-log && ./build.sh 2>&1 | tail -1 && cp target/release/oceanfs /tmp/previous)
+          git init -q src; cd src; git remote add origin https://github.com/oceanbase/oceanseek
+          git config remote.origin.promisor true; git config remote.origin.partialclonefilter blob:none
+          git fetch -q --depth 1 --filter=blob:none origin 3f5ec8d528ad12d55a250faa6c889c37dae3d27e
+          git sparse-checkout set oceanfs; git checkout -q FETCH_HEAD
+          cd oceanfs; cargo build --release 2>&1 | tail -1; mkdir -p ../../bin; cp target/release/oceanfs ../../bin/e18
+      - run: bash drill/start-db.sh
+      - name: Compare
+        env: {WHO: "${{ matrix.user }}"}
+        run: |
+          case $WHO in root*) sudo="sudo -E";; *) sudo=;; esac
+          $sudo python3 -u drill/tune.py 120

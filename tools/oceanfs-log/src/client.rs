@@ -166,6 +166,17 @@ pub fn call(config: &Config, args: &[&[u8]]) -> Result<String, String> {
         // Nearly every reply arrives as a whole.
         let mut part = [0u8; 4096];
         while reply.len() < 5 || reply.len() < reply_length(&reply) {
+            if std::env::var_os("OFS_SPIN_C").is_some() {
+                use std::os::fd::AsRawFd;
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_millis(3) {
+                    let mut b = 0u8;
+                    if unsafe { libc::recv(stream.as_raw_fd(), (&raw mut b).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) } >= 0 {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
             match stream.read(&mut part) {
                 Ok(0) => return Err("the daemon ended unexpectedly".into()),
                 Ok(n) => reply.extend_from_slice(&part[..n]),

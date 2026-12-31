@@ -460,8 +460,14 @@ impl Daemon {
     /// that no request waits for a thread to start.
     fn accept(self: Arc<Daemon>) {
         const SPARE: usize = 3;
+        let spin = std::env::var_os("OFS_SPIN_D").is_some();
         let listener = self.listener.get().expect("set before the first thread starts");
         while self.waiting.fetch_add(1, Ordering::SeqCst) < SPARE {
+            if spin {
+                let t = Instant::now();
+                let mut p = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                while t.elapsed() < Duration::from_millis(3) && unsafe { libc::poll(&mut p, 1, 0) } == 0 {}
+            }
             let accepted = listener.accept();
             self.active.fetch_add(1, Ordering::SeqCst);
             let left = self.waiting.fetch_sub(1, Ordering::SeqCst) - 1;

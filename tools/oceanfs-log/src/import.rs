@@ -96,7 +96,7 @@ impl Import {
         let full = Mutex::new(self.full);
         let failure = Mutex::new(None);
         std::thread::scope(|scope| {
-            for _ in 0..crate::engine::env_num("OFS_UP", UPLOADERS) {
+            for _ in 0..UPLOADERS {
                 scope.spawn(|| loop {
                     let next = full.lock().unwrap().recv();
                     let Ok(pack) = next else { return };
