@@ -6,7 +6,7 @@
 //! A single committer thread turns everything that changed since the last commit, plus any
 //! waiting fork, import or drop, into one record. The record is the only commit point.
 //!
-//! Lock order: `State`, then a workspace's `Live`, then `Queue`.
+//! Lock order: `Position`, then `State`, then a workspace's `Live`, then `Queue`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -110,6 +110,14 @@ struct Queue {
     stop: bool,
 }
 
+/// The end of the log.
+struct Position {
+    seq: u64,
+    bytes: usize,
+    /// Size of the last checkpoint.
+    base: usize,
+}
+
 pub struct Engine {
     pub store: Arc<dyn Store>,
     packs: Cache<u64>,
@@ -119,6 +127,7 @@ pub struct Engine {
     state: Mutex<State>,
     queue: Mutex<Queue>,
     wake: Condvar,
+    position: Mutex<Position>,
     next_pack: Arc<PackIds>,
     nonce: u64,
     /// Set when a change can never be committed, usually because another process owns the
@@ -197,8 +206,14 @@ struct Snapshot {
     moved: Vec<Moved>,
 }
 
-fn env_mb(key: &str, default: usize) -> usize {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default) * 1024 * 1024
+/// Compressed content to keep in memory: an eighth of the machine unless configured.
+fn cache_size() -> usize {
+    const MB: usize = 1024 * 1024;
+    if let Some(size) = std::env::var("OCEANFS_CACHE_MB").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return size * MB;
+    }
+    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    (pages.max(0) as usize * size.max(0) as usize / 8).clamp(256 * MB, 4096 * MB)
 }
 
 impl Engine {
@@ -230,13 +245,14 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         let engine = Arc::new(Engine {
             store,
-            packs: Cache::new(env_mb("OCEANFS_CACHE_MB", 512)),
+            packs: Cache::new(cache_size()),
             chunks: Cache::new(64 * 1024 * 1024),
             fetching: Mutex::default(),
             fetched: Condvar::new(),
             state: Mutex::new(State { branches, reserved: HashSet::new(), next_id }),
             queue: Mutex::default(),
             wake: Condvar::new(),
+            position: Mutex::new(Position { seq, bytes, base: bytes }),
             next_pack: ids,
             nonce: u64::from_le_bytes(nonce),
             failure: Mutex::new(None),
@@ -247,7 +263,7 @@ impl Engine {
         let committer = engine.clone();
         std::thread::Builder::new()
             .name("commit".into())
-            .spawn(move || committer.commit_loop(seq, bytes))
+            .spawn(move || committer.commit_loop())
             .map_err(|e| e.to_string())?;
         Ok(engine)
     }
@@ -324,7 +340,20 @@ impl Engine {
 
     pub fn fork(&self, source: &str, name: &str) -> Result<(), String> {
         let source = self.branch(source)?;
-        self.reserving(name, || self.request(Action::Fork { source, name: name.into() }))
+        self.reserving(name, || {
+            let (reply, answer) = channel();
+            self.queue
+                .lock()
+                .unwrap()
+                .requests
+                .push(Request { action: Action::Fork { source, name: name.into() }, reply });
+            // Commit on this thread if possible, which saves waking the committer and back.
+            match self.position.try_lock() {
+                Ok(mut position) => self.commit_queue(&mut position),
+                Err(_) => self.wake.notify_one(),
+            }
+            answer.recv().map_err(|_| "the daemon is stopping".to_string())?
+        })
     }
 
     pub fn drop_branch(&self, name: &str) -> Result<(), String> {
@@ -341,10 +370,9 @@ impl Engine {
 
     // Committing.
 
-    fn commit_loop(&self, mut seq: u64, mut log_bytes: usize) {
-        let mut base = log_bytes;
+    fn commit_loop(&self) {
         loop {
-            let (requests, dirty) = {
+            {
                 let mut queue = self.queue.lock().unwrap();
                 while queue.requests.is_empty() && queue.dirty.is_empty() {
                     if queue.stop {
@@ -360,17 +388,28 @@ impl Engine {
                     }
                     queue = self.wake.wait_timeout(queue, left).unwrap().0;
                 }
-                (std::mem::take(&mut queue.requests), std::mem::take(&mut queue.dirty))
-            };
-            let full =
-                log_bytes > LOG_LIMIT.max(base * 4) || requests.iter().any(|r| matches!(r.action, Action::Checkpoint));
-            let written = self.commit(seq + 1, requests, dirty, full);
-            if written > 0 {
-                seq += 1;
-                log_bytes = if full { written } else { log_bytes + written };
-                if full {
-                    base = written;
-                }
+            }
+            self.commit_queue(&mut self.position.lock().unwrap());
+        }
+    }
+
+    /// Commit everything in the queue. Whoever holds the position is the committer.
+    fn commit_queue(&self, position: &mut Position) {
+        let (requests, dirty) = {
+            let mut queue = self.queue.lock().unwrap();
+            (std::mem::take(&mut queue.requests), std::mem::take(&mut queue.dirty))
+        };
+        if requests.is_empty() && dirty.is_empty() {
+            return;
+        }
+        let full = position.bytes > LOG_LIMIT.max(position.base * 4)
+            || requests.iter().any(|r| matches!(r.action, Action::Checkpoint));
+        let written = self.commit(position.seq + 1, requests, dirty, full);
+        if written > 0 {
+            position.seq += 1;
+            position.bytes = if full { written } else { position.bytes + written };
+            if full {
+                position.base = written;
             }
         }
     }
