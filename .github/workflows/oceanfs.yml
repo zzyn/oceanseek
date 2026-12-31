@@ -1,6 +1,6 @@
 name: oceanfs
 on:
-  push: {branches: ["drill/15*"]}
+  push: {branches: ["drill/15", "drill/15-bench*"]}
 permissions: {contents: read}
 concurrency: {group: "${{ github.ref }}", cancel-in-progress: true}
 env:

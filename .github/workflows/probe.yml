@@ -1,0 +1,22 @@
+name: probe
+on:
+  push: {branches: ["drill/15-probe*"]}
+permissions: {contents: read}
+env: {OBSERVER_DATAFILE_SIZE: 14G, OBSERVER_SQL_BIND_ADDRESS: 127.0.0.1, OBSHELL_BIND_ADDRESS: 127.0.0.1, AUTO_REGISTER_MONITORING: "false", OCEANFS_HOST: 127.0.0.1, OCEANFS_PORT: "32881", OCEANFS_USER: root@fs, OCEANFS_BIN: tools/oceanfs-log/target/release/oceanfs}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: {fail-fast: false, matrix: {user: [root, ordinary]}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - run: (cd tools/oceanfs-log && cargo build --release --locked 2>&1 | tail -1); bash drill/start-db.sh; sudo apt-get install -y -qq strace >/dev/null; sudo sysctl -w kernel.yama.ptrace_scope=0
+      - name: Probe
+        env: {OCEANFS_LOG: /tmp/daemon.log, WHO: "${{ matrix.user }}"}
+        run: |
+          [ "$WHO" = root ] && sudo="sudo -E" || sudo=
+          python3 -c "
+          import sys; sys.path.insert(0,'tools/oceanfs-log/tests')
+          import os; os.mkdir('/tmp/input'); from benchmark import generate; generate('/tmp/input',2000)"
+          $sudo python3 drill/probe.py /tmp/input; cat /tmp/daemon.log
