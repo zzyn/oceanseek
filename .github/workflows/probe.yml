@@ -6,12 +6,12 @@ env: {OBSERVER_DATAFILE_SIZE: 14G, OBSERVER_SQL_BIND_ADDRESS: 127.0.0.1, OBSHELL
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy: {fail-fast: false, matrix: {user: [root, ordinary]}}
     steps:
       - uses: actions/checkout@v4
         with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
-      - run: (cd tools/oceanfs-log && cargo build --release --locked 2>&1 | tail -1); bash drill/start-db.sh; sudo apt-get install -y -qq strace >/dev/null; sudo sysctl -w kernel.yama.ptrace_scope=0
+      - run: (cd tools/oceanfs-log && cargo build --release --locked 2>&1 | tail -1 && cp target/release/oceanfs /tmp/dynamic && ./build.sh 2>&1 | tail -3 && file target/release/oceanfs); bash drill/start-db.sh; sudo apt-get install -y -qq strace >/dev/null; sudo sysctl -w kernel.yama.ptrace_scope=0
       - name: Probe
         env: {OCEANFS_LOG: /tmp/daemon.log, WHO: "${{ matrix.user }}"}
         run: |

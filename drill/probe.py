@@ -3,6 +3,7 @@ import os, statistics, subprocess, sys, time
 sys.path.insert(0, "tools/oceanfs-log/tests")
 from functional import BIN, run, write
 import tempfile
+DYNAMIC = "/tmp/dynamic"
 base = tempfile.mkdtemp()
 os.mkdir(f"{base}/in")
 for i in range(300):
@@ -19,7 +20,7 @@ def timed(*cmd, n=30, f=None):
     out.sort()
     print(f"{' '.join(map(os.path.basename, cmd)):42} median {statistics.median(out):6.2f}  min {out[0]:6.2f}  p90 {out[int(n*.9)]:6.2f}")
 
-timed("/bin/true"); timed(BIN, "help"); timed(BIN, "list"); timed(BIN, "fork", "main", "b%")
+timed("/bin/true"); timed(DYNAMIC, "help"); timed(BIN, "help"); timed(BIN, "list"); timed(BIN, "fork", "main", "b%")
 reads = []
 def after(i):
     s = time.perf_counter()
@@ -45,5 +46,5 @@ start = float(open("/tmp/fork1001").readline().split()[0]); end = start + 0.2
 print("===== daemon"); print("\n".join(l[:170] for l in lines if start <= float(l.split()[1]) <= end))
 run("stop")
 os.environ["OCEANFS_DATABASE"] = "traced"
-subprocess.run(["timeout", "20", "strace", "-f", "-ttt", "-s", "50", "-e", "trace=network,read,write,execve,exit_group,futex", "-o", "/tmp/import", BIN, "import", sys.argv[1], "main"])
+subprocess.run(["timeout", "-k", "2", "15", "strace", "-f", "-ttt", "-s", "50", "-e", "trace=network,read,write,execve,exit_group,futex", "-o", "/tmp/import", BIN, "import", sys.argv[1], "main"])
 subprocess.run("grep -aE 'connect|sendto|recvfrom|execve|exit_group|accept|CREATE|SELECT|INSERT' /tmp/import | cut -c1-150 | head -400", shell=True)

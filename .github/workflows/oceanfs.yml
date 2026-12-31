@@ -24,7 +24,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-          cargo build --release --locked
+          ./build.sh; file target/release/oceanfs
           mkdir -p ../../bin && cp target/release/oceanfs ../../bin/ours
       - name: Build the other entries, unmodified
         run: |
