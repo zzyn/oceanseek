@@ -45,5 +45,5 @@ start = float(open("/tmp/fork1001").readline().split()[0]); end = start + 0.2
 print("===== daemon"); print("\n".join(l[:170] for l in lines if start <= float(l.split()[1]) <= end))
 run("stop")
 os.environ["OCEANFS_DATABASE"] = "traced"
-subprocess.run(["strace", "-f", "-ttt", "-s", "50", "-e", "trace=network,read,write,execve,exit_group,futex", "-o", "/tmp/import", BIN, "import", sys.argv[1], "main"])
+subprocess.run(["timeout", "20", "strace", "-f", "-ttt", "-s", "50", "-e", "trace=network,read,write,execve,exit_group,futex", "-o", "/tmp/import", BIN, "import", sys.argv[1], "main"])
 subprocess.run("grep -aE 'connect|sendto|recvfrom|execve|exit_group|accept|CREATE|SELECT|INSERT' /tmp/import | cut -c1-150 | head -400", shell=True)

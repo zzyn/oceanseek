@@ -19,4 +19,4 @@ jobs:
           python3 -c "
           import sys; sys.path.insert(0,'tools/oceanfs-log/tests')
           import os; os.mkdir('/tmp/input'); from benchmark import generate; generate('/tmp/input',2000)"
-          $sudo python3 drill/probe.py /tmp/input; cat /tmp/daemon.log
+          $sudo python3 -u drill/probe.py /tmp/input; cat /tmp/daemon.log
