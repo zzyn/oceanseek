@@ -68,7 +68,7 @@ the same record. A fork is therefore one single-statement transaction, even whil
 being written.
 
 **Content** is split into 64 KiB chunks, compressed with LZ4 and collected in packs of up to
-1 MiB, which are never modified. Workspaces share packs. A change writes only the affected chunks.
+1.9 MB, which are never modified. Workspaces share packs. A change writes only the affected chunks.
 
 **Mounting.** With root privileges and Linux 5.2 or later, the daemon keeps two FUSE mounts ready
 that are not attached to any path. Their protocol handshake is already done, and `mount` only moves
@@ -83,8 +83,9 @@ failed import leaves only unreferenced packs, which garbage collection removes.
 **Durability.** A write is acknowledged when it is in the daemon's memory, and committed within
 milliseconds. `fsync`, `fork` and `unmount` wait for the commit. A crash can lose the last moments
 of writes without `fsync`, as on a local file system, but always leaves a state that existed.
-Lost connections are handled by repeating the commit, and the log sequence number shows whether an
-earlier attempt succeeded.
+While OceanSeek is unreachable, mounts keep working from memory up to a limit of unsaved changes,
+and the commit is repeated. Its sequence number shows whether an earlier attempt succeeded.
+Commands and `fsync` report an error after a minute.
 
 **Space.** When the log has grown to a multiple of its useful size, it is replaced by a checkpoint
 that stores related workspaces as differences. Packs that no workspace uses are deleted in the
