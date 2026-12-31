@@ -113,6 +113,22 @@ jobs:
           [ "$WHO" = root ] && sudo="sudo -E" || sudo=
           case $M in 1) o="ours e18 e19 dynamic";; 2) o="e18 e19 dynamic ours";; 3) o="e19 dynamic ours e18";; esac
           $sudo timeout 3000 bash drill/bench.sh 8 2000 $o
+  interleaved:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy: {fail-fast: false, matrix: {user: [root, ordinary], machine: [1, 2, 3]}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - uses: actions/download-artifact@v4
+        with: {name: bin, path: bin}
+      - run: chmod +x bin/*; bash drill/start-db.sh
+      - name: Compare
+        env: {WHO: "${{ matrix.user }}"}
+        run: |
+          [ "$WHO" = root ] && sudo="sudo -E" || sudo=
+          $sudo timeout 1800 python3 -u drill/interleave.py 150
   extra:
     needs: build
     runs-on: ubuntu-24.04
