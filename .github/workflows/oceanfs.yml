@@ -117,7 +117,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    strategy: {fail-fast: false, matrix: {task: [large, older, space]}}
+    strategy: {fail-fast: false, matrix: {task: [large, older, huge]}}
     steps:
       - uses: actions/checkout@v4
         with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
@@ -138,6 +138,6 @@ jobs:
           printf '#!/bin/sh\nexport OCEANSEEK_HOST=127.0.0.1 OCEANSEEK_PORT=32881 OCEANSEEK_USER=root@fs OCEANSEEK_PASSWORD= OCEANSEEK_DATABASE=$OCEANFS_DATABASE\nexec %s/venv/bin/python %s/src/tools/oceanfs/oceanfs.py "$@"\n' "$PWD" "$PWD" > bin/e17; chmod +x bin/e17
           CREATE_DATABASE=1 bash drill/bench.sh 2 2000 ours e17
           bash drill/bench.sh 1 2000 e16
-      - name: Physical storage
-        if: matrix.task == 'space'
-        run: PHYSICAL=physical timeout 4000 bash drill/bench.sh 1 2000 ours e18 e19
+      - name: Very large project
+        if: matrix.task == 'huge'
+        run: bash drill/bench.sh 1 100000 ours e18
