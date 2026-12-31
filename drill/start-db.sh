@@ -13,6 +13,7 @@ timeout 600 docker compose wait observer-bootstrap
 wait
 password=$(docker compose exec -T observer cat /run/secrets/ob_root_password | tr -d '\r\n')
 echo "::add-mask::$password"
+echo "OB_PW=$password" >> "$GITHUB_ENV"
 MYSQL_PWD=$password mysql -h127.0.0.1 -P32881 -uroot@sys -e "
   CREATE RESOURCE UNIT u MAX_CPU 2, MEMORY_SIZE '4G', DATA_DISK_SIZE '6G';
   CREATE RESOURCE POOL p UNIT='u', UNIT_NUM=1;

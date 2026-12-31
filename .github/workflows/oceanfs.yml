@@ -24,8 +24,9 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-          ./build.sh; file target/release/oceanfs
-          mkdir -p ../../bin && cp target/release/oceanfs ../../bin/ours
+          mkdir -p ../../bin
+          cargo build --release --locked; cp target/release/oceanfs ../../bin/dynamic
+          ./build.sh; file target/release/oceanfs; cp target/release/oceanfs ../../bin/ours
       - name: Build the other entries, unmodified
         run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq libfuse3-dev pkg-config >/dev/null
@@ -38,8 +39,8 @@ jobs:
             cd oceanfs; cargo build --release 2>&1 | tail -1
             cp target/release/oceanfs "../../../bin/$1"; cd ../../..
           }
-          build e18 5cbdf0201a8afbe2f0d92fa70568116ab39173b8
-          build e19 f14505d36b161b0e5efaffa0512e8847cb5efad2
+          build e18 3f5ec8d528ad12d55a250faa6c889c37dae3d27e
+          build e19 67fb8d3c8552918dc0132081edff479573979069
           build e16 92e7d49348d2a7956da1c4942a659aaa1ce9e4e4
           ls -l bin
       - uses: actions/upload-artifact@v4
@@ -66,6 +67,31 @@ jobs:
         run: OCEANFS_TEST_DATABASE=1 timeout 1200 cargo test --locked --test workspaces -- --test-threads 2
       - if: always()
         run: sudo tail -40 /tmp/daemon.log; free -m
+  outage:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [restart, kill]
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - uses: actions/download-artifact@v4
+        with: {name: bin, path: bin}
+      - run: chmod +x bin/*; bash drill/start-db.sh
+      - name: Database outage
+        env: {OCEANFS_BIN: bin/ours, OCEANFS_LOG: /tmp/daemon.log, KIND: "${{ matrix.kind }}"}
+        run: |
+          compose="docker compose --project-directory $RUNNER_TEMP/db -f $RUNNER_TEMP/db/compose.yaml"
+          case $KIND in
+          restart) export OUTAGE_COMMAND="$compose restart observer";;
+          kill) export OUTAGE_COMMAND="$compose kill -s KILL observer; sleep 5; $compose start observer";;
+          esac
+          sudo -E timeout 900 python3 tools/oceanfs-log/tests/functional.py database_outage
+      - if: always()
+        run: sort /tmp/daemon.log | cut -c1-150 | uniq -c | sort -rn | head -20
   benchmark:
     needs: build
     runs-on: ubuntu-24.04
@@ -85,5 +111,33 @@ jobs:
         env: {WHO: "${{ matrix.user }}", M: "${{ matrix.machine }}"}
         run: |
           [ "$WHO" = root ] && sudo="sudo -E" || sudo=
-          case $M in 1) o="ours e18 e19";; 2) o="e18 e19 ours";; 3) o="e19 ours e18";; esac
-          $sudo timeout 3000 bash drill/bench.sh 6 2000 $o
+          case $M in 1) o="ours e18 e19 dynamic";; 2) o="e18 e19 dynamic ours";; 3) o="e19 dynamic ours e18";; esac
+          $sudo timeout 3000 bash drill/bench.sh 8 2000 $o
+  extra:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy: {fail-fast: false, matrix: {task: [large, older, space]}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: "tools/oceanfs-log\ndrill"}
+      - uses: actions/download-artifact@v4
+        with: {name: bin, path: bin}
+      - run: chmod +x bin/*; bash drill/start-db.sh
+      - name: Large project
+        if: matrix.task == 'large'
+        run: bash drill/bench.sh 3 20000 ours e18 e19
+      - name: Entries 16 and 17
+        if: matrix.task == 'older'
+        run: |
+          git init -q src; cd src; git remote add origin https://github.com/oceanbase/oceanseek
+          git config remote.origin.promisor true; git config remote.origin.partialclonefilter blob:none
+          git fetch -q --depth 1 --filter=blob:none origin 56934d149a1d2c79d57b54f82c6240dd6d269018
+          git sparse-checkout set tools/oceanfs; git checkout -q FETCH_HEAD; cd ..
+          python3 -m venv venv; venv/bin/pip install -q -r src/tools/oceanfs/requirements.txt
+          printf '#!/bin/sh\nexport OCEANSEEK_HOST=127.0.0.1 OCEANSEEK_PORT=32881 OCEANSEEK_USER=root@fs OCEANSEEK_PASSWORD= OCEANSEEK_DATABASE=$OCEANFS_DATABASE\nexec %s/venv/bin/python %s/src/tools/oceanfs/oceanfs.py "$@"\n' "$PWD" "$PWD" > bin/e17; chmod +x bin/e17
+          CREATE_DATABASE=1 bash drill/bench.sh 2 2000 ours e17
+          bash drill/bench.sh 1 2000 e16
+      - name: Physical storage
+        if: matrix.task == 'space'
+        run: PHYSICAL=physical timeout 4000 bash drill/bench.sh 1 2000 ours e18 e19
