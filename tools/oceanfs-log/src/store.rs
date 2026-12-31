@@ -215,7 +215,7 @@ impl Store for OceanSeek {
         let mut conn = self.connect().map_err(classify)?;
         let rows = match conn.query::<Row, _>(SELECT_LOG) {
             Err(Error::MySqlError(e)) if e.code == 1146 => {
-                conn.query_drop(CREATE).map_err(classify)?;
+                conn.query_drop(format!("{CREATE} {}", std::env::var("OFS_OPT").unwrap_or_default())).map_err(classify)?;
                 conn.query(SELECT_LOG)
             }
             other => other,
